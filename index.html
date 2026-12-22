@@ -1,0 +1,191 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Jungle Arms Tag</title>
+<style>
+body{margin:0;min-height:100vh;display:grid;place-content:center;justify-items:center;text-align:center;background:#123b2a;color:#fff4c2;font:20px/1.5 "Trebuchet MS",sans-serif;padding:20px}
+h1{font-size:56px;margin:0}
+button{font:inherit;padding:18px 40px;border:0;border-radius:40px;background:#ffb000;color:#201300}
+</style>
+</head>
+<body>
+<h1>Jungle Arms Tag</h1>
+<p>Push off the ground and walls with your hands.<br>Tag all 3 orange apes.</p>
+<button id="go">Enter VR</button>
+<p id="msg" role="status"></p>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script>
+const V = THREE.Vector3;
+const renderer = new THREE.WebGLRenderer({antialias:true});
+renderer.setSize(innerWidth, innerHeight);
+renderer.xr.enabled = true;
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color('#7fd0e8');
+scene.fog = new THREE.Fog('#7fd0e8', 15, 45);
+scene.add(new THREE.HemisphereLight(0xffffff, 0x335533, 1));
+const camera = new THREE.PerspectiveCamera(75, innerWidth/innerHeight, .05, 100);
+const rig = new THREE.Group();
+rig.add(camera); scene.add(rig);
+
+const mat = c => new THREE.MeshLambertMaterial({color:c});
+const boxes = [];
+function block(x,y,z,w,h,d,c){
+  const m = new THREE.Mesh(new THREE.BoxGeometry(w,h,d), mat(c));
+  m.position.set(x,y,z); scene.add(m);
+  boxes.push(new THREE.Box3().setFromObject(m));
+}
+block(0,-.5,0, 30,1,30, '#3f8f46');                       // ground
+[[0,-15,30,1],[0,15,30,1],[-15,0,1,30],[15,0,1,30]]
+  .forEach(a => block(a[0],2.5,a[1], a[2],5,a[3], '#5b4a3a'));
+[[-6,-5],[6,-6],[-5,6],[7,5],[0,-9]].forEach(p => {       // trees
+  block(p[0],2,p[1], 1,4,1, '#8a5a2b');
+  block(p[0],4.4,p[1], 3,.8,3, '#2c6e35');
+});
+block(3,.5,-3, 2,1,2, '#8c8c8c');
+block(-3,.3,2, 2,.6,2, '#8c8c8c');
+
+const ball = (r,c) => new THREE.Mesh(new THREE.SphereGeometry(r,16,12), mat(c));
+const hands = [0,1].map(i => {
+  const c = renderer.xr.getController(i); rig.add(c);
+  const m = ball(.09,'#4a3428'); scene.add(m);
+  return {c, m, anchor:null, normal:new V()};
+});
+
+let bots = [], start = 0, done = false;
+function makeBot(x,z){
+  const g = new THREE.Group();
+  const body = ball(.45,'#ff7a1a'); body.position.y = .45;
+  const head = ball(.28,'#ff9b45'); head.position.y = 1;
+  g.add(body, head); g.position.set(x,0,z); scene.add(g);
+  return {g, a:Math.random()*6.28};
+}
+
+const sign = document.createElement('canvas');
+sign.width = 512; sign.height = 128;
+const tex = new THREE.CanvasTexture(sign);
+const board = new THREE.Mesh(new THREE.PlaneGeometry(4,1), new THREE.MeshBasicMaterial({map:tex}));
+board.position.set(0,3,-8); scene.add(board);
+function say(t){
+  const x = sign.getContext('2d');
+  x.fillStyle = '#123b2a'; x.fillRect(0,0,512,128);
+  x.fillStyle = '#fff4c2'; x.font = 'bold 48px sans-serif'; x.textAlign = 'center';
+  x.fillText(t,256,80); tex.needsUpdate = true;
+}
+
+function reset(){
+  bots.forEach(b => scene.remove(b.g));
+  bots = [makeBot(-8,-8), makeBot(8,-8), makeBot(0,9)];
+  rig.position.set(0,0,0); vel.set(0,0,0);
+  start = performance.now(); done = false; say('Tag 3 apes!');
+}
+
+// Push a point of radius r out of any block. Returns the push and its direction.
+function push(p,r){
+  const q = p.clone(), n = new V();
+  for (const b of boxes){
+    const e = b.clone().expandByScalar(r);
+    if (!e.containsPoint(q)) continue;
+    let best = 1e9, axis, val;
+    for (const k of ['x','y','z']) for (const s of ['min','max']){
+      const d = Math.abs(q[k]-e[s][k]);
+      if (d < best){ best = d; axis = k; val = s; }
+    }
+    q[axis] = e[val][axis];
+    n.set(0,0,0); n[axis] = val === 'max' ? 1 : -1;
+  }
+  return {fix:q.sub(p), n};
+}
+
+const vel = new V(), clock = new THREE.Clock();
+const local = new V();   // headset position inside the play space
+const headPos = () => local.clone().add(rig.position);
+
+function handPos(h, head){
+  const p = h.c.position.clone().add(rig.position);
+  return p.sub(head).multiplyScalar(1.4).add(head);   // longer arms
+}
+
+function frame(time, xrFrame){
+  const dt = Math.min(clock.getDelta(), .033);
+  if (!renderer.xr.isPresenting) return;
+  const pose = xrFrame.getViewerPose(renderer.xr.getReferenceSpace());
+  if (!pose) return;
+  local.copy(pose.transform.position);
+  const before = rig.position.clone();
+  let head = headPos();
+  const move = new V(); let held = 0;
+
+  for (const h of hands){
+    const p = handPos(h, head);
+    if (!h.anchor){
+      const hit = push(p,.09);
+      if (hit.fix.lengthSq() > 0){ h.anchor = p.clone().add(hit.fix); h.normal.copy(hit.n); }
+    } else if (p.clone().sub(h.anchor).dot(h.normal) > .03 || p.distanceTo(h.anchor) > 1) h.anchor = null;
+    if (h.anchor){ move.add(h.anchor.clone().sub(p)); held++; }
+  }
+
+  if (held){
+    move.divideScalar(held);
+    rig.position.add(move);
+    vel.lerp(move.clone().divideScalar(dt), .35).clampLength(0,7);
+  } else {
+    vel.y -= 9.8*dt;
+    rig.position.addScaledVector(vel, dt);
+  }
+
+  // keep head and body out of blocks
+  for (const drop of [0,.75]){
+    head = headPos().add(rig.position.clone().sub(before));
+    head.y -= drop;
+    const hit = push(head,.25);
+    rig.position.add(hit.fix);
+    for (const k of ['x','y','z']) if (hit.fix[k] && hit.fix[k]*vel[k] < 0) vel[k] = 0;
+    if (hit.fix.y > 0){ vel.x *= .85; vel.z *= .85; }
+  }
+  if (rig.position.y < -10) reset();
+  head = headPos();
+  hands.forEach(h => h.m.position.copy(h.anchor || handPos(h, head)));
+
+  for (const b of bots){
+    const p = b.g.position;
+    const away = new V(p.x-head.x, 0, p.z-head.z);
+    if (away.length() < 6) b.a = Math.atan2(away.z, away.x) + Math.sin(performance.now()/600);
+    p.x += Math.cos(b.a)*2*dt; p.z += Math.sin(b.a)*2*dt;
+    if (Math.abs(p.x) > 13 || Math.abs(p.z) > 13){
+      p.x = THREE.MathUtils.clamp(p.x,-13,13);
+      p.z = THREE.MathUtils.clamp(p.z,-13,13);
+      b.a += 2;
+    }
+    const chest = p.clone(); chest.y = .6;
+    if (hands.some(h => h.m.position.distanceTo(chest) < .65)){
+      scene.remove(b.g); b.out = true;
+    }
+  }
+  const left = bots.filter(b => !b.out);
+  if (left.length < bots.length){ bots = left; say(left.length + ' left!'); }
+  if (!bots.length && !done){
+    done = true;
+    say('You win! ' + Math.round((performance.now()-start)/1000) + 's');
+    setTimeout(reset, 6000);
+  }
+  renderer.render(scene, camera);
+}
+
+const msg = document.getElementById('msg');
+document.getElementById('go').onclick = async () => {
+  if (!navigator.xr) { msg.textContent = 'Open this page over https in your headset browser.'; return; }
+  try {
+    const s = await navigator.xr.requestSession('immersive-vr', {requiredFeatures:['local-floor']});
+    await renderer.xr.setSession(s);
+    reset();
+    renderer.setAnimationLoop(frame);
+  } catch (e) {
+    msg.textContent = 'VR did not start (' + e.name + ': ' + e.message + ') at ' + location.protocol + '//' + location.host + (window.top !== window ? ' inside a preview' : '');
+  }
+};
+</script>
+</body>
+</html>
